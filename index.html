@@ -87,16 +87,30 @@
     </div>
 
     <script>
-        const $ = id => document.getElementById(id);
+        const byId = id => document.getElementById(id);
 
-        let tasks = JSON.parse(localStorage.getItem('todo-tasks') || 'null') || [
+        const DEFAULT_TASKS = [
             { id: 1, text: 'NOTE #1', done: false },
             { id: 2, text: 'NOTE #2', done: true },
             { id: 3, text: 'NOTE #3', done: false }
         ];
 
-        let filter = 'all';
-        let editingId = null;
+        function loadTasks() {
+            try {
+                const raw = localStorage.getItem('todo-tasks');
+                if (!raw) return [...DEFAULT_TASKS];
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed : [...DEFAULT_TASKS];
+            } catch {
+                return [...DEFAULT_TASKS];
+            }
+        }
+
+        let tasks = loadTasks();
+        let activeFilter = 'all';
+        let editingTaskId = null;
+        let lastDeletedTask = null;
+        let undoTimeoutId = null;
 
         function save() {
             localStorage.setItem('todo-tasks', JSON.stringify(tasks));
@@ -109,37 +123,50 @@
             })[c]);
         }
 
-        function render() {
-            const query = $('search').value.toLowerCase().trim();
+        function getVisibleTasks() {
+            const query = byId('search').value.toLowerCase().trim();
 
-            const visible = tasks.filter(t => {
+            return tasks.filter(task => {
                 const matchesFilter =
-                    filter === 'all' ||
-                    (filter === 'active' && !t.done) ||
-                    (filter === 'completed' && t.done);
+                    activeFilter === 'all' ||
+                    (activeFilter === 'active' && !task.done) ||
+                    (activeFilter === 'completed' && task.done);
 
-                return matchesFilter && t.text.toLowerCase().includes(query);
+                return matchesFilter && task.text.toLowerCase().includes(query);
             });
+        }
 
-            $('list').innerHTML = visible.length
-                ? visible.map(t => `
-      <div data-id="${t.id}"
+        function render() {
+            const visible = getVisibleTasks();
+
+            const undoBanner = lastDeletedTask
+                ? `
+      <div class="flex items-center justify-between gap-2 mb-3 px-3 py-2 rounded bg-purple/10 text-[10px]">
+        <span>Deleted "${escapeHTML(lastDeletedTask.text)}"</span>
+        <button id="undoDelete" type="button" class="font-bold text-purple hover:underline">Undo</button>
+      </div>
+    `
+                : '';
+
+            const listMarkup = visible.length
+                ? visible.map(task => `
+      <div data-id="${task.id}"
         class="group flex items-center gap-3 min-h-[38px] px-2 border-b border-gray-200 dark:border-[#3b3a40]">
 
         <input
           type="checkbox"
-          ${t.done ? 'checked' : ''}
+          ${task.done ? 'checked' : ''}
           class="check appearance-none w-[13px] h-[13px] shrink-0 border border-[#bcb6ff] rounded-sm checked:bg-purple checked:border-purple cursor-pointer relative"
         >
 
-        <span class="task-title flex-1 text-[11px] break-words cursor-pointer ${t.done
+        <span class="task-title flex-1 text-[11px] break-words cursor-pointer ${task.done
                         ? 'line-through text-gray-400'
                         : ''
-                    }">${escapeHTML(t.text)}</span>
+                    }">${escapeHTML(task.text)}</span>
 
         <div class="flex gap-2 opacity-0 group-hover:opacity-100 transition">
-          <button class="edit text-gray-400 hover:text-purple">✎</button>
-          <button class="delete text-gray-400 hover:text-red-500">×</button>
+          <button type="button" class="edit text-gray-400 hover:text-purple">✎</button>
+          <button type="button" class="delete text-gray-400 hover:text-red-500">×</button>
         </div>
 
       </div>
@@ -151,50 +178,64 @@
       </div>
     `;
 
-            $('count').textContent =
-                `${tasks.filter(t => !t.done).length} active · ${tasks.length} total`;
+            byId('list').innerHTML = undoBanner + listMarkup;
 
-            $('clear').classList.toggle(
+            const undoBtn = byId('undoDelete');
+            if (undoBtn) {
+                undoBtn.onclick = () => {
+                    if (!lastDeletedTask) return;
+                    tasks.unshift(lastDeletedTask);
+                    lastDeletedTask = null;
+                    clearTimeout(undoTimeoutId);
+                    save();
+                    render();
+                };
+            }
+
+            byId('count').textContent =
+                `${tasks.filter(task => !task.done).length} active · ${tasks.length} total`;
+
+            byId('clear').classList.toggle(
                 'invisible',
-                !tasks.some(t => t.done)
+                !tasks.some(task => task.done)
             );
         }
 
         function openModal(task = null) {
-            editingId = task ? task.id : null;
-            $('modalTitle').textContent = task ? 'EDIT NOTE' : 'NEW NOTE';
-            $('noteInput').value = task ? task.text : '';
+            editingTaskId = task ? task.id : null;
+            byId('modalTitle').textContent = task ? 'EDIT NOTE' : 'NEW NOTE';
+            byId('noteInput').value = task ? task.text : '';
 
-            $('overlay').classList.remove('hidden');
-            $('overlay').classList.add('flex');
+            byId('overlay').classList.remove('hidden');
+            byId('overlay').classList.add('flex');
 
-            setTimeout(() => $('noteInput').focus(), 50);
+            setTimeout(() => byId('noteInput').focus(), 50);
         }
 
         function closeModal() {
-            $('overlay').classList.add('hidden');
-            $('overlay').classList.remove('flex');
-            editingId = null;
-            $('noteInput').value = '';
+            byId('overlay').classList.add('hidden');
+            byId('overlay').classList.remove('flex');
+            editingTaskId = null;
+            byId('noteInput').value = '';
         }
 
         function applyNote() {
-            const text = $('noteInput').value.trim();
+            const text = byId('noteInput').value.trim();
 
             if (!text) {
-                $('noteInput').focus();
+                byId('noteInput').focus();
                 return;
             }
 
-            if (editingId !== null) {
-                const task = tasks.find(t => t.id === editingId);
-                if (task) task.text = text;
+            if (editingTaskId !== null) {
+                tasks = tasks.map(task =>
+                    task.id === editingTaskId ? { ...task, text } : task
+                );
             } else {
-                tasks.unshift({
-                    id: Date.now(),
-                    text,
-                    done: false
-                });
+                tasks = [
+                    { id: Date.now(), text, done: false },
+                    ...tasks
+                ];
             }
 
             save();
@@ -203,12 +244,12 @@
         }
 
         // Add
-        $('add').onclick = () => openModal();
+        byId('add').onclick = () => openModal();
 
         // Apply
-        $('apply').onclick = applyNote;
+        byId('apply').onclick = applyNote;
 
-        $('noteInput').addEventListener('keydown', e => {
+        byId('noteInput').addEventListener('keydown', e => {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 applyNote();
@@ -216,10 +257,10 @@
         });
 
         // Cancel
-        $('cancel').onclick = closeModal;
+        byId('cancel').onclick = closeModal;
 
-        $('overlay').onclick = e => {
-            if (e.target === $('overlay')) closeModal();
+        byId('overlay').onclick = e => {
+            if (e.target === byId('overlay')) closeModal();
         };
 
         document.addEventListener('keydown', e => {
@@ -227,22 +268,22 @@
         });
 
         // Filter
-        $('filter').onchange = e => {
-            filter = e.target.value;
+        byId('filter').onchange = e => {
+            activeFilter = e.target.value;
             render();
         };
 
         // Search
-        $('search').oninput = render;
+        byId('search').oninput = render;
 
         // Theme
-        function setTheme(dark) {
-            document.documentElement.classList.toggle('dark', dark);
-            $('theme').textContent = dark ? '☀' : '☾';
-            localStorage.setItem('todo-dark', dark);
+        function setTheme(isDark) {
+            document.documentElement.classList.toggle('dark', isDark);
+            byId('theme').textContent = isDark ? '☀' : '☾';
+            localStorage.setItem('todo-dark', isDark);
         }
 
-        $('theme').onclick = () => {
+        byId('theme').onclick = () => {
             setTheme(!document.documentElement.classList.contains('dark'));
         };
 
@@ -251,20 +292,21 @@
         }
 
         // Checkbox and delete/edit
-        $('list').addEventListener('change', e => {
+        byId('list').addEventListener('change', e => {
             if (!e.target.classList.contains('check')) return;
 
             const id = Number(e.target.closest('[data-id]').dataset.id);
-            const task = tasks.find(t => t.id === id);
+            const isChecked = e.target.checked;
 
-            if (task) {
-                task.done = e.target.checked;
-                save();
-                render();
-            }
+            tasks = tasks.map(task =>
+                task.id === id ? { ...task, done: isChecked } : task
+            );
+
+            save();
+            render();
         });
 
-        $('list').addEventListener('click', e => {
+        byId('list').addEventListener('click', e => {
             const row = e.target.closest('[data-id]');
             if (!row) return;
 
@@ -274,7 +316,13 @@
             if (!task) return;
 
             if (e.target.closest('.delete')) {
+                lastDeletedTask = task;
                 tasks = tasks.filter(t => t.id !== id);
+                clearTimeout(undoTimeoutId);
+                undoTimeoutId = setTimeout(() => {
+                    lastDeletedTask = null;
+                    render();
+                }, 5000);
                 save();
                 render();
             }
@@ -288,8 +336,8 @@
         });
 
         // Clear completed
-        $('clear').onclick = () => {
-            tasks = tasks.filter(t => !t.done);
+        byId('clear').onclick = () => {
+            tasks = tasks.filter(task => !task.done);
             save();
             render();
         };
