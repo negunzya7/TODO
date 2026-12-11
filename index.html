@@ -334,8 +334,6 @@
                 openModal(task);
             }
         });
-
-        // Clear completed
         byId('clear').onclick = () => {
             tasks = tasks.filter(task => !task.done);
             save();
